@@ -1,18 +1,17 @@
-[project]
+[tool.poetry]
 name = "lucrum"
 version = "0.1.0"
 description = ""
-authors = [
-    {name = "mirzaev.arsen",email = "arsen.00z11@gmail.com"}
-]
+authors = ["mirzaev.arsen <arsen.00z11@gmail.com>"]
 readme = "README.md"
-requires-python = ">=3.11"
-dependencies = [
-    "requests (>=2.33.1,<3.0.0)",
-    "cryptography (>=46.0.7,<47.0.0)",
-    "brotli (>=1.2.0,<2.0.0)"
-]
 
+[tool.poetry.dependencies]
+python = ">=3.11"
+requests = ">=2.33.1,<3.0.0"
+cryptography = ">=46.0.7,<47.0.0"
+brotli = ">=1.2.0,<2.0.0"
+playwright = "^1.58.0"
+skinport = "^0.2.0"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
