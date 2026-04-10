@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
+
 @dataclass
 class MarketItem:
     market: str
@@ -13,12 +14,28 @@ class MarketItem:
     withdraw_fee_pct: float
     liquidity_score: float
     volatility_score: float
-    hold_days: int = 0
     sell_reference_price: Optional[float] = None
-    historical_source: Optional[str] = None
-    historical_points: int = 0
-    allow_as_buy: bool = True
     allow_as_sell: bool = True
-    weekly_sales_estimate: Optional[float] = None
-    market_depth_estimate: Optional[float] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Opportunity:
+    buy_market: str
+    sell_market: str
+    name: str
+    buy_link: str
+    sell_link: str
+    buy_price: float
+    sell_price: float
+    roi_pct: float
+    quantity_cap: int
+
+
+@dataclass
+class Result:
+    budget: float
+    invested: float
+    profit: float
+    roi_pct: float
+    lines: list
