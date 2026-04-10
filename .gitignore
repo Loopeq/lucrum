@@ -1,2 +1,16 @@
 __pycache__
 .env
+.vscode
+.idea
+*.pyc
+*.pyo
+*.pyd
+*.db
+*.sqlite3
+*.log
+*.bak
+*.swp
+.DS_Store
+*.egg-info
+dist
+build
