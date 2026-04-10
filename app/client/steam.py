@@ -4,7 +4,7 @@ import math
 from typing import List
 
 from app.schemas import MarketItem
-from app.client.base import request, to_float, clamp
+from app.net.http import request, to_float, clamp
 
 
 class SteamAdapter:

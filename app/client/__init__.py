@@ -1,5 +1,5 @@
 from app.schemas import MarketItem
-from app.client.base import (
+from app.net.http import (
     HTTPError,
     request,
     to_float,
@@ -10,6 +10,7 @@ from app.client.base import (
     price_ref_buy,
     price_ref_sell,
 )
+from app.net.proxy import proxy_manager, setup_proxies
 
 from app.client.skinport import SkinportAdapter
 from app.client.market_csgo import MarketCSGOAdapter
@@ -31,6 +32,8 @@ __all__ = [
     "filter_outliers",
     "price_ref_buy",
     "price_ref_sell",
+    "proxy_manager",
+    "setup_proxies",
     "SkinportAdapter",
     "MarketCSGOAdapter",
     "WaxpeerAdapter",

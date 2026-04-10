@@ -5,13 +5,14 @@ from typing import Dict, List
 from urllib.parse import quote
 
 from app.schemas import MarketItem
-from app.client.base import request, HTTPError, to_float, clamp
+from app.net.http import request, HTTPError, to_float, clamp
+from app.settings import settings
 
 
 class MarketCSGOAdapter:
     name = "Market.CSGO"
-    sell_fee = 0.02
-    withdraw_fee = 0.0
+    sell_fee = settings.marketcsgo_sell_fee
+    withdraw_fee = settings.marketcsgo_withdraw_fee
 
     def __init__(self, currency: str = "EUR"):
         self.currency = currency.upper()
@@ -43,12 +44,10 @@ class MarketCSGOAdapter:
             if name not in agg:
                 agg[name] = {
                     "min_price": price,
-                    "buy_order": buy_order,
                     "avg_price": avg_price,
                     "popularity": popularity,
                     "count": 1,
-                    # Collect buy_orders from cheapest listings (within 2x of min_price)
-                    "cheap_buy_orders": [buy_order] if buy_order > 0 else [],
+                    "buy_order_rows": [(price, buy_order)] if buy_order > 0 else [],
                 }
             else:
                 existing = agg[name]
@@ -57,35 +56,35 @@ class MarketCSGOAdapter:
                     existing["min_price"] = price
                 if popularity > existing["popularity"]:
                     existing["popularity"] = popularity
-                # Only collect buy_orders from listings near the minimum price (within 2x)
-                # This filters out listings with expensive stickers
-                if buy_order > 0 and price <= existing["min_price"] * 2.0:
-                    existing["cheap_buy_orders"].append(buy_order)
+                if buy_order > 0:
+                    existing["buy_order_rows"].append((price, buy_order))
                 if avg_price and (not existing.get("avg_price") or existing.get("avg_price") == 0):
                     existing["avg_price"] = avg_price
 
         items = []
         for name, info in agg.items():
             price = info["min_price"]
-            cheap_buy_orders = info.get("cheap_buy_orders", [])
+            buy_order_rows = info.get("buy_order_rows", [])
+            cheap_buy_orders = [buy_order for row_price, buy_order in buy_order_rows if row_price <= price * 2.0 and buy_order > 0]
             avg_price = info.get("avg_price")
             popularity = info["popularity"]
             count = info["count"]
+            buy_order_depth = len(cheap_buy_orders)
 
-            # Use median of cheap buy_orders as sell reference (instant-sell price)
-            # Fall back to avg_price if no buy_orders
+            # Market.CSGO sell-side is instant sell into user buy orders.
+            # If there are no buy orders near the cheapest listing, do not enable sell-side.
             if cheap_buy_orders:
                 cheap_buy_orders.sort()
                 n = len(cheap_buy_orders)
                 sell_ref = cheap_buy_orders[n // 2]  # median
             else:
-                sell_ref = avg_price
+                sell_ref = None
 
             items.append(MarketItem(
                 market=self.name,
                 name=name,
                 buy_price=price,
-                quantity=max(1, int(popularity) if popularity > 0 else count),
+                quantity=max(1, count),
                 link=f"https://market.csgo.com/en/?search={quote(name)}",
                 buy_fee_pct=0.0,
                 sell_fee_pct=self.sell_fee,
@@ -93,7 +92,13 @@ class MarketCSGOAdapter:
                 liquidity_score=clamp(math.log1p(popularity if popularity > 0 else count), 0.3, 5.0),
                 volatility_score=0.3,
                 sell_reference_price=sell_ref,
-                allow_as_sell=bool(sell_ref and sell_ref > 0),
-                extra={"buy_order_median": sell_ref, "avg_price": avg_price, "popularity": popularity, "count": count},
+                allow_as_sell=bool(sell_ref and sell_ref > 0 and buy_order_depth >= settings.marketcsgo_sell_min_buy_order_lots),
+                extra={
+                    "buy_order_median": sell_ref,
+                    "buy_order_depth": buy_order_depth,
+                    "avg_price": avg_price,
+                    "popularity": popularity,
+                    "count": count,
+                },
             ))
         return items

@@ -7,28 +7,38 @@ from collections import defaultdict
 from typing import Dict, List
 
 from app.schemas import MarketItem, Opportunity, Result
+from app.settings import settings
 from app.client import (
     SkinportAdapter,
     MarketCSGOAdapter,
     WaxpeerAdapter,
-    SteamAdapter,
     CSFloatAdapter,
     DMarketAdapter,
     WhitemarketAdapter,
     median,
+    setup_proxies,
 )
 
 
-def collect_items(currency: str = "EUR") -> List[MarketItem]:
+def collect_items(currency: str = None) -> List[MarketItem]:
+    currency = currency or settings.currency
     items: List[MarketItem] = []
 
-    for adapter, fetch in [
-        (SkinportAdapter, lambda: SkinportAdapter(currency=currency).fetch()),
-        (MarketCSGOAdapter, lambda: MarketCSGOAdapter(currency=currency).fetch()),
+    adapters = [
         (WaxpeerAdapter, lambda: WaxpeerAdapter().fetch()),
-        (CSFloatAdapter, lambda: CSFloatAdapter().fetch()),
         (WhitemarketAdapter, lambda: WhitemarketAdapter().fetch()),
-    ]:
+    ]
+
+    if settings.skinport_enabled:
+        adapters.insert(0, (SkinportAdapter, lambda: SkinportAdapter(currency=currency).fetch()))
+
+    if settings.marketcsgo_enabled:
+        adapters.append((MarketCSGOAdapter, lambda: MarketCSGOAdapter(currency=currency).fetch()))
+
+    if settings.csfloat_enabled:
+        adapters.append((CSFloatAdapter, lambda: CSFloatAdapter().fetch()))
+
+    for adapter, fetch in adapters:
         try:
             fetched = fetch()
             items.extend(fetched)
@@ -48,13 +58,12 @@ def collect_items(currency: str = "EUR") -> List[MarketItem]:
     return items
 
 
-def enrich_with_sell_prices(items: List[MarketItem], currency: str) -> None:
-    """Fill sell_reference_price from cross-market data, then Steam for gaps."""
+def enrich_with_sell_prices(items: List[MarketItem]) -> None:
+    """Fill sell_reference_price from cross-market median data."""
     by_name: Dict[str, List[MarketItem]] = defaultdict(list)
     for item in items:
         by_name[item.name].append(item)
 
-    # First: use known sell references to fill same-name items on other markets
     for name, group in by_name.items():
         sell_refs = [i.sell_reference_price for i in group if i.sell_reference_price and i.sell_reference_price > 0]
         if not sell_refs:
@@ -66,24 +75,36 @@ def enrich_with_sell_prices(items: List[MarketItem], currency: str) -> None:
             if not item.sell_reference_price:
                 item.sell_reference_price = ref
 
-    # Second: fetch Steam prices for items still missing sell ref
-    names_need_sell = list({
-        name for name, group in by_name.items()
-        if not any(i.sell_reference_price and i.sell_reference_price > 0 for i in group)
-    })
 
-    if names_need_sell:
-        batch = names_need_sell[:50]
-        print(f"[Steam] fetching prices for {len(batch)} items...", file=sys.stderr)
-        steam_items = SteamAdapter(currency=currency).fetch(batch)
-        steam_prices = {i.name: i.sell_reference_price for i in steam_items if i.sell_reference_price}
+def is_sell_liquid(item: MarketItem) -> bool:
+    if item.market == "Skinport":
+        sold_7d = int(item.extra.get("skinport_sales_last_7d") or 0)
+        sold_30d = int(item.extra.get("skinport_sales_last_30d") or 0)
+        sold_90d = int(item.extra.get("skinport_sales_last_90d") or 0)
+        if item.extra.get("skinport_source") == "out_of_stock":
+            return sold_90d >= settings.skinport_out_of_stock_min_90d_sales
+        return (
+            sold_7d >= settings.skinport_sell_min_7d_volume
+            or sold_30d >= settings.skinport_sell_min_30d_volume
+        )
+    if item.market == "Market.CSGO":
+        buy_order_depth = int(item.extra.get("buy_order_depth") or 0)
+        popularity = float(item.extra.get("popularity") or 0)
+        listing_count = int(item.extra.get("count") or item.quantity or 0)
+        return (
+            buy_order_depth >= settings.marketcsgo_sell_min_buy_order_lots
+            and (
+                popularity >= settings.marketcsgo_sell_min_popularity_7d
+                or listing_count >= settings.sell_min_quantity
+            )
+        )
+    return item.quantity >= settings.sell_min_quantity and item.liquidity_score > 0
 
-        for name, group in by_name.items():
-            if name in steam_prices and steam_prices[name]:
-                ref = steam_prices[name]
-                for item in group:
-                    if not item.sell_reference_price:
-                        item.sell_reference_price = ref
+
+def sell_quantity_cap(item: MarketItem) -> int:
+    if item.market == "Market.CSGO":
+        return max(1, int(item.extra.get("buy_order_depth") or 0))
+    return max(1, item.quantity)
 
 
 def build_opportunities(items: List[MarketItem]) -> List[Opportunity]:
@@ -94,7 +115,7 @@ def build_opportunities(items: List[MarketItem]) -> List[Opportunity]:
     opportunities = []
 
     for name, group in by_name.items():
-        buy_candidates = [i for i in group if i.buy_price > 0]
+        buy_candidates = [i for i in group if i.buy_price > 0 and i.allow_as_buy]
         if not buy_candidates:
             continue
         buy_item = min(buy_candidates, key=lambda x: x.buy_price)
@@ -102,21 +123,20 @@ def build_opportunities(items: List[MarketItem]) -> List[Opportunity]:
         sell_candidates = [
             i for i in group
             if i.market != buy_item.market
+            and i.allow_as_sell
+            and is_sell_liquid(i)
             and i.sell_reference_price
             and i.sell_reference_price > 0
         ]
         if not sell_candidates:
             continue
 
-        # Cross-market price consensus for spoof protection:
-        # Use median of all buy prices as "fair value" reference
-        all_buy_prices = [i.buy_price for i in group if i.buy_price > 0]
+        # Cross-market price consensus for spoof protection
+        all_buy_prices = [i.buy_price for i in group if i.buy_price > 0 and i.allow_as_buy]
         fair_value = median(all_buy_prices)
         if not fair_value or fair_value <= 0:
             continue
 
-        # Reject sell prices that are more than 3x fair value (obvious spoof)
-        # and reject buy prices that are less than 30% of fair value (likely bad data)
         if buy_item.buy_price < fair_value * 0.30:
             continue
 
@@ -145,7 +165,7 @@ def build_opportunities(items: List[MarketItem]) -> List[Opportunity]:
             buy_price=buy_cost,
             sell_price=sell_net,
             roi_pct=roi,
-            quantity_cap=max(1, min(buy_item.quantity, best_sell.quantity)),
+            quantity_cap=max(1, min(buy_item.quantity, sell_quantity_cap(best_sell))),
         ))
 
     return sorted(opportunities, key=lambda x: x.roi_pct, reverse=True)
@@ -200,28 +220,32 @@ def optimize(budget: float, opportunities: List[Opportunity], min_roi: float = 0
 def main() -> int:
     parser = argparse.ArgumentParser(description="Find best buy/sell paths for CS2 skins")
     parser.add_argument("budget", type=float)
-    parser.add_argument("--currency", default="EUR")
-    parser.add_argument("--min-roi", type=float, default=0.5)
-    parser.add_argument("--min-price", type=float, default=1.0, help="Skip items cheaper than this")
+    parser.add_argument("--currency", default=None)
+    parser.add_argument("--min-roi", type=float, default=None)
+    parser.add_argument("--min-price", type=float, default=None)
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
 
-    items = collect_items(args.currency)
+    setup_proxies()
+
+    currency = args.currency or settings.currency
+    min_roi = args.min_roi if args.min_roi is not None else settings.default_min_roi
+    min_price = args.min_price if args.min_price is not None else settings.default_min_price
+
+    items = collect_items(currency)
     if not items:
         print(json.dumps({"error": "No items fetched"}))
         return 1
 
-    # Filter out non-skin items (stickers, graffiti, cases, keys, etc.)
     skip_prefixes = ("Sticker", "Sealed Graffiti", "Graffiti", "Case", "Key", "Capsule", "Operation", "Package", "Pass", "Kit", "Name Tag")
     items = [i for i in items if not any(i.name.strip().startswith(p) for p in skip_prefixes)]
 
     print(f"Total items: {len(items)}", file=sys.stderr)
-    enrich_with_sell_prices(items, args.currency)
+    enrich_with_sell_prices(items)
     opportunities = build_opportunities(items)
-    # Filter out dirt-cheap items (stickers, graffiti, cases)
-    if args.min_price > 0:
-        opportunities = [o for o in opportunities if o.buy_price >= args.min_price]
-    result = optimize(args.budget, opportunities, min_roi=args.min_roi)
+    if min_price > 0:
+        opportunities = [o for o in opportunities if o.buy_price >= min_price]
+    result = optimize(args.budget, opportunities, min_roi=min_roi)
 
     print(json.dumps({
         "budget": result.budget,

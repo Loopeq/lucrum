@@ -1,19 +1,21 @@
 from __future__ import annotations
 
+import math
 from typing import List
 
 from app.schemas import MarketItem
-from app.client.base import request, to_float, clamp
+from app.net.http import request, to_float, clamp
+from app.settings import settings
 
 
 class CSFloatAdapter:
     name = "CSFloat"
-    sell_fee = 0.02
-    withdraw_fee = 0.01
+    sell_fee = settings.csfloat_sell_fee
+    withdraw_fee = settings.csfloat_withdraw_fee
 
-    def __init__(self, pages: int = 2, cash_ratio: float = 0.75):
-        self.pages = pages
-        self.cash_ratio = cash_ratio
+    def __init__(self, pages: int = None):
+        self.pages = pages or settings.csfloat_pages
+        self.cash_ratio = settings.steam_cash_ratio
 
     def fetch(self) -> List[MarketItem]:
         url = "https://csfloat.com/api/v1/listings"
@@ -29,7 +31,7 @@ class CSFloatAdapter:
                 data = request("GET", url, params=params, headers={
                     "Origin": "https://csfloat.com",
                     "Referer": "https://csfloat.com/search",
-                })
+                }, retries=1)
             except Exception:
                 break
 

@@ -15,6 +15,7 @@ class MarketItem:
     liquidity_score: float
     volatility_score: float
     sell_reference_price: Optional[float] = None
+    allow_as_buy: bool = True
     allow_as_sell: bool = True
     extra: Dict[str, Any] = field(default_factory=dict)
 

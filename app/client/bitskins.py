@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import List
 
 from app.schemas import MarketItem
-from app.client.base import request, HTTPError, to_float, clamp, price_ref_sell
+from app.net.http import request, HTTPError, to_float, clamp, price_ref_sell
 
 
 class BitskinsAdapter:

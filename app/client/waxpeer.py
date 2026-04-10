@@ -1,27 +1,27 @@
 from __future__ import annotations
 
 import math
-import os
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from app.schemas import MarketItem
-from app.client.base import request, HTTPError, to_float, clamp
+from app.net.http import request, to_float, clamp
+from app.settings import settings
 
 
 class WaxpeerAdapter:
     name = "Waxpeer"
-    sell_fee = 0.05
-    withdraw_fee = 0.0
+    sell_fee = settings.waxpeer_sell_fee
+    withdraw_fee = settings.waxpeer_withdraw_fee
+    price_divisor = settings.waxpeer_price_divisor
 
-    def __init__(self, currency: str = "USD", sell_fee: Optional[float] = None):
-        self.currency = currency.upper()
-        self.sell_fee = sell_fee if sell_fee is not None else self.sell_fee
-        self.api_key = os.getenv("WAXPEER_API_KEY", "").strip()
+    def __init__(self, currency: str = None):
+        self.currency = (currency or settings.currency).upper()
 
     def fetch(self) -> List[MarketItem]:
         headers = {}
-        if self.api_key:
-            headers["Authorization"] = self.api_key
+        api_key = settings.waxpeer_api_key
+        if api_key:
+            headers["Authorization"] = api_key
 
         data = request("GET", "https://api.waxpeer.com/v1/prices/snapshot", params={"game": "csgo"}, headers=headers)
 
@@ -35,22 +35,41 @@ class WaxpeerAdapter:
         if not isinstance(rows, list):
             rows = list(rows.values()) if isinstance(rows, dict) else []
 
-        items = []
+        # Aggregate per name: min price, count, and collect steam_price for sell_reference
+        agg: Dict[str, Dict] = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
-
             name = row.get("market_hash_name") or row.get("name") or ""
-            min_price = to_float(row.get("min")) or to_float(row.get("min_price")) or to_float(row.get("price"))
-            count = int(to_float(row.get("count")) or 1)
-
-            if not name or not min_price or min_price <= 0:
+            price = to_float(row.get("min")) or to_float(row.get("min_price")) or to_float(row.get("price"))
+            steam_price = to_float(row.get("steam_price") or row.get("steamPrice") or row.get("suggested_price"))
+            if not name or not price or price <= 0:
                 continue
+            price = price / self.price_divisor
+            if steam_price and steam_price > self.price_divisor:
+                steam_price = steam_price / self.price_divisor
+
+            if name not in agg or price < agg[name]["min_price"]:
+                agg[name] = {
+                    "min_price": price,
+                    "steam_price": steam_price or agg.get(name, {}).get("steam_price"),
+                    "count": agg.get(name, {}).get("count", 0) + 1,
+                }
+            else:
+                agg[name]["count"] += 1
+                if steam_price and not agg[name].get("steam_price"):
+                    agg[name]["steam_price"] = steam_price
+
+        items = []
+        for name, info in agg.items():
+            price = info["min_price"]
+            count = info["count"]
+            steam_price = info.get("steam_price")
 
             items.append(MarketItem(
                 market=self.name,
                 name=name,
-                buy_price=min_price,
+                buy_price=price,
                 quantity=max(1, count),
                 link=f"https://waxpeer.com/market?search={name}",
                 buy_fee_pct=0.0,
@@ -58,6 +77,8 @@ class WaxpeerAdapter:
                 withdraw_fee_pct=self.withdraw_fee,
                 liquidity_score=clamp(math.log1p(count), 0.3, 5.0),
                 volatility_score=0.3,
-                extra={"count": count},
+                sell_reference_price=steam_price,
+                allow_as_sell=bool(steam_price and steam_price > 0),
+                extra={"count": count, "steam_price": steam_price},
             ))
         return items
