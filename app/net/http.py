@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-import json
+import hashlib
+import json as jsonlib
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlencode, urlparse
 
 import requests
 
 from app.net.proxy import proxy_manager
+from app.settings import settings
 
 
 class HTTPError(RuntimeError):
@@ -19,6 +23,88 @@ DEFAULT_HEADERS = {
 }
 
 SESSION = requests.Session()
+WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+MEMORY_CACHE: Dict[str, Tuple[float, Any]] = {}
+SKINPORT_CACHE_TTLS = {
+    "/v1/items": lambda: settings.skinport_items_cache_ttl_sec,
+    "/v1/sales/history": lambda: settings.skinport_sales_history_cache_ttl_sec,
+    "/v1/sales/out-of-stock": lambda: settings.skinport_out_of_stock_cache_ttl_sec,
+}
+
+
+def _cache_root() -> Path:
+    cache_dir = Path(settings.http_cache_dir)
+    if not cache_dir.is_absolute():
+        cache_dir = WORKSPACE_ROOT / cache_dir
+    return cache_dir
+
+
+def _cache_key(method: str, url: str, params: Optional[Dict[str, Any]]) -> str:
+    normalized_params = urlencode(sorted((params or {}).items()), doseq=True)
+    raw = f"{method.upper()}::{url}::{normalized_params}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _cache_path(key: str) -> Path:
+    return _cache_root() / f"{key}.json"
+
+
+def _read_cache(key: str) -> Optional[Tuple[float, Any]]:
+    cached = MEMORY_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    path = _cache_path(key)
+    if not path.exists():
+        return None
+
+    try:
+        payload = jsonlib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, jsonlib.JSONDecodeError):
+        return None
+
+    if not isinstance(payload, dict) or "fetched_at" not in payload or "data" not in payload:
+        return None
+
+    fetched_at = float(payload["fetched_at"])
+    data = payload["data"]
+    MEMORY_CACHE[key] = (fetched_at, data)
+    return fetched_at, data
+
+
+def _read_fresh_cache(key: str, ttl_sec: int) -> Optional[Any]:
+    cached = _read_cache(key)
+    if cached is None:
+        return None
+
+    fetched_at, data = cached
+    if time.time() - fetched_at <= ttl_sec:
+        return data
+    return None
+
+
+def _write_cache(key: str, data: Any) -> None:
+    fetched_at = time.time()
+    MEMORY_CACHE[key] = (fetched_at, data)
+
+    path = _cache_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(jsonlib.dumps({"fetched_at": fetched_at, "data": data}), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        return
+
+
+def _skinport_cache_ttl(method: str, url: str) -> Optional[int]:
+    if method.upper() != "GET":
+        return None
+
+    parsed = urlparse(url)
+    if parsed.netloc != "api.skinport.com":
+        return None
+
+    ttl_factory = SKINPORT_CACHE_TTLS.get(parsed.path)
+    return ttl_factory() if ttl_factory else None
 
 
 def request(
@@ -36,7 +122,21 @@ def request(
     if headers:
         merged.update(headers)
 
-    for attempt in range(retries + 1):
+    cache_ttl = _skinport_cache_ttl(method, url)
+    cache_key = _cache_key(method, url, params) if cache_ttl else None
+    stale_cache = _read_cache(cache_key) if cache_key else None
+    if cache_key and cache_ttl:
+        fresh_cache = _read_fresh_cache(cache_key, cache_ttl)
+        if fresh_cache is not None:
+            return fresh_cache
+
+    parsed_url = urlparse(url)
+    if parsed_url.netloc == "api.skinport.com":
+        merged.setdefault("Accept-Encoding", "br")
+
+    effective_retries = 0 if cache_key and stale_cache is not None else retries
+
+    for attempt in range(effective_retries + 1):
         proxy_url = proxy_manager.get()
         proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
 
@@ -48,25 +148,35 @@ def request(
             if resp.status_code >= 400:
                 if proxy_url and resp.status_code in (403, 429, 407):
                     proxy_manager.mark_bad(proxy_url)
+                if resp.status_code == 429:
+                    if stale_cache is not None:
+                        return stale_cache[1]
+                    raise HTTPError(f"HTTP 429: {resp.text[:200]}")
                 raise HTTPError(f"HTTP {resp.status_code}: {resp.text[:200]}")
             try:
-                return resp.json()
+                data = resp.json()
             except ValueError:
                 text = resp.text
                 try:
-                    return json.loads(text)
-                except json.JSONDecodeError as exc:
+                    data = jsonlib.loads(text)
+                except jsonlib.JSONDecodeError as exc:
                     raise HTTPError(f"Invalid JSON: {resp.text[:200]}") from exc
+            if cache_key:
+                _write_cache(cache_key, data)
+            return data
         except requests.ConnectionError as e:
             if proxy_url:
                 proxy_manager.mark_bad(proxy_url)
             last_err = e
-            if attempt < retries:
+            if attempt < effective_retries:
                 time.sleep(0.5 * (attempt + 1))
         except (requests.RequestException, HTTPError) as e:
             last_err = e
-            if attempt < retries:
+            if attempt < effective_retries:
                 time.sleep(1.0 * (attempt + 1))
+
+    if stale_cache is not None:
+        return stale_cache[1]
 
     raise last_err or HTTPError("Unknown error")
 

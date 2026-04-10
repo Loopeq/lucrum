@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     webshare_proxy_user: str = ""
     webshare_proxy_pass: str = ""
     webshare_api_key: str = ""
+    http_cache_dir: str = ".cache/http"
 
     # Market fees
     skinport_sell_fee: float = 0.08
@@ -39,6 +40,9 @@ class Settings(BaseSettings):
     dmarket_limit: int = 100
     skinport_enabled: bool = True
     skinport_allow_as_buy: bool = False
+    skinport_items_cache_ttl_sec: int = 300
+    skinport_sales_history_cache_ttl_sec: int = 300
+    skinport_out_of_stock_cache_ttl_sec: int = 3600
     skinport_sell_min_7d_volume: int = 1
     skinport_sell_min_30d_volume: int = 3
     skinport_out_of_stock_enabled: bool = True
