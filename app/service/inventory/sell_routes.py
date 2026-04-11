@@ -3,8 +3,9 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timezone
+from typing import Optional
 
-from app.domain.models import InventorySellRoute, InventorySellRoutesResult, SteamInventoryItem, SteamInventoryResult
+from app.domain.models import InventorySellRoute, InventorySellRoutesResult, MarketItem, SteamInventoryItem, SteamInventoryResult
 from app.service.market.collector import collect_items, enrich_with_sell_prices, filter_market_items
 from app.service.market.sell_routes import build_sell_route_options
 
@@ -15,6 +16,8 @@ class InventorySellRouteService:
         inventory: SteamInventoryResult,
         *,
         currency: str | None = None,
+        market_items: Optional[list[MarketItem]] = None,
+        market_source: str = "live",
         max_routes_per_item: int = 5,
     ) -> InventorySellRoutesResult:
         if not inventory.items:
@@ -25,16 +28,24 @@ class InventorySellRouteService:
                 last_synced_at=inventory.last_synced_at,
             )
 
-        market_items = collect_items(currency)
+        if market_items is None:
+            market_items = collect_items(currency)
+            if not market_items:
+                return InventorySellRoutesResult(
+                    items=[],
+                    source="unavailable",
+                    notice="No market data fetched",
+                )
+            market_items = filter_market_items(market_items)
+            enrich_with_sell_prices(market_items)
+            market_source = "live"
+
         if not market_items:
             return InventorySellRoutesResult(
                 items=[],
-                source="unavailable",
-                notice="No market data fetched",
+                source=market_source if market_source != "live" else "waiting",
+                notice="Market data is loading, try again in a moment",
             )
-
-        market_items = filter_market_items(market_items)
-        enrich_with_sell_prices(market_items)
 
         grouped_market_items: dict[str, list] = defaultdict(list)
         for market_item in market_items:
@@ -58,7 +69,7 @@ class InventorySellRouteService:
 
         return InventorySellRoutesResult(
             items=route_items,
-            source="live",
+            source=market_source,
             last_synced_at=datetime.now(timezone.utc).isoformat(),
         )
 

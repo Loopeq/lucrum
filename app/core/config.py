@@ -87,6 +87,13 @@ class Settings(BaseSettings):
 
     # API keys
     waxpeer_api_key: str = ""
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+    market_cache_ttl_sec: int = 600
+
+    # Worker
+    worker_market_fetch_interval_sec: int = 540
     
     model_config = {"env_prefix": "LUCRUM_", "env_file": ".env", "extra": "ignore"}
 

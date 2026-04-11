@@ -4,6 +4,8 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.core.config import settings
+from app.infrastructure.cache.market_cache import get_cached_market_items
 from app.service.auth import steam_auth_service
 from app.service.inventory import inventory_sell_route_service, steam_inventory_service
 
@@ -27,5 +29,24 @@ async def get_inventory_routes(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Steam authentication required")
 
     inventory = steam_inventory_service.fetch_inventory(profile)
-    routes = inventory_sell_route_service.build_routes(inventory)
+
+    if not inventory.items:
+        routes = inventory_sell_route_service.build_routes(inventory)
+        return asdict(routes)
+
+    market_items = await get_cached_market_items(settings.currency)
+
+    if market_items is None:
+        routes = inventory_sell_route_service.build_routes(
+            inventory,
+            market_items=[],
+            market_source="waiting",
+        )
+        return asdict(routes)
+
+    routes = inventory_sell_route_service.build_routes(
+        inventory,
+        market_items=market_items,
+        market_source="cache",
+    )
     return asdict(routes)
