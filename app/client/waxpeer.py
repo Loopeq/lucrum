@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from typing import Dict, List, Optional
+from urllib.parse import quote
 
 from app.schemas import MarketItem
 from app.net.http import request, to_float, clamp
@@ -71,7 +72,7 @@ class WaxpeerAdapter:
                 name=name,
                 buy_price=price,
                 quantity=max(1, count),
-                link=f"https://waxpeer.com/market?search={name}",
+                link=f"https://waxpeer.com/?search={quote(name)}",
                 buy_fee_pct=0.0,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=self.withdraw_fee,
