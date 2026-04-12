@@ -7,6 +7,7 @@ from urllib.parse import quote
 from app.core.config import settings
 from app.domain.models import MarketItem
 from app.infrastructure.network.http import HTTPError, clamp, request, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class SkinportAdapter:
@@ -20,6 +21,32 @@ class SkinportAdapter:
     @staticmethod
     def _is_default_version(version: str | None) -> bool:
         return version in (None, "", "default")
+
+    @staticmethod
+    def _history_block_volume(block: dict | None) -> int:
+        if not isinstance(block, dict):
+            return 0
+        return int(to_float(block.get("volume")) or 0)
+
+    @staticmethod
+    def _history_block_median(block: dict | None) -> float | None:
+        if not isinstance(block, dict):
+            return None
+        return to_float(block.get("median")) or to_float(block.get("avg"))
+
+    @staticmethod
+    def _history_block_min(block: dict | None) -> float | None:
+        if not isinstance(block, dict):
+            return None
+        val = to_float(block.get("min"))
+        return val if val and val > 0 else None
+
+    @staticmethod
+    def _history_block_max(block: dict | None) -> float | None:
+        if not isinstance(block, dict):
+            return None
+        val = to_float(block.get("max"))
+        return val if val and val > 0 else None
 
     def _fetch_all_sales_history(self) -> dict[str, dict]:
         data = request("GET", "https://api.skinport.com/v1/sales/history", params={
@@ -48,18 +75,6 @@ class SkinportAdapter:
         if not isinstance(data, list):
             raise HTTPError(f"Expected list, got {type(data).__name__}")
         return data
-
-    @staticmethod
-    def _history_block_volume(block: dict | None) -> int:
-        if not isinstance(block, dict):
-            return 0
-        return int(to_float(block.get("volume")) or 0)
-
-    @staticmethod
-    def _history_block_median(block: dict | None) -> float | None:
-        if not isinstance(block, dict):
-            return None
-        return to_float(block.get("median")) or to_float(block.get("avg"))
 
     def fetch(self) -> List[MarketItem]:
         history_by_name = self._fetch_all_sales_history()
@@ -90,7 +105,7 @@ class SkinportAdapter:
             seen_names.add(name)
 
             suggested = to_float(row.get("suggested_price"))
-            median = to_float(row.get("median_price"))
+            median_price = to_float(row.get("median_price"))
 
             history_row = history_by_name.get(name) or {}
             last_7_days = history_row.get("last_7_days") or {}
@@ -100,14 +115,22 @@ class SkinportAdapter:
             sales_30d = self._history_block_volume(last_30_days)
             sales_90d = self._history_block_volume(last_90_days)
 
-            # Prefer recent closed-sales medians for sell-side valuation.
-            sell_ref = (
-                self._history_block_median(last_7_days)
-                or self._history_block_median(last_30_days)
-                or self._history_block_median(last_90_days)
-                or suggested
-                or median
+            sell_params = SellParamsInput(
+                median_7d=self._history_block_median(last_7_days),
+                median_30d=self._history_block_median(last_30_days),
+                median_90d=self._history_block_median(last_90_days),
+                suggested_price=suggested,
+                median_price=median_price,
+                min_7d=self._history_block_min(last_7_days),
+                min_30d=self._history_block_min(last_30_days),
+                min_90d=self._history_block_min(last_90_days),
+                max_7d=self._history_block_max(last_7_days),
+                max_30d=self._history_block_max(last_30_days),
+                sales_7d=sales_7d,
+                qty=qty,
             )
+            sell_ref = calculate_sell_reference_price(sell_params)
+            volatility = calculate_volatility_score(sell_params)
 
             sell_liquid = (
                 sales_7d >= settings.skinport_sell_min_7d_volume
@@ -118,22 +141,20 @@ class SkinportAdapter:
                 market=self.name,
                 name=name,
                 buy_price=min_price,
-                quantity=qty,
+                quantity=max(1, qty),
                 link=row.get("item_page") or "https://skinport.com/",
                 buy_fee_pct=self.buy_fee,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=0.0,
-                liquidity_score=clamp(math.log1p(qty), 0.3, 5.0),
-                volatility_score=0.3,
+                liquidity_score=calculate_liquidity_score(sell_params),
+                volatility_score=volatility,
                 sell_reference_price=sell_ref,
-                # Skinport public items API is aggregated by market_hash_name, so it can
-                # point to stickered/customized listings. Use it as sell/reference only by default.
                 allow_as_buy=settings.skinport_allow_as_buy,
                 allow_as_sell=bool(sell_ref and sell_ref > 0 and sell_liquid),
                 extra={
                     "min_price": min_price,
                     "suggested_price": suggested,
-                    "median_price": median,
+                    "median_price": median_price,
                     "qty": qty,
                     "version": version,
                     "skinport_source": "items",
@@ -145,7 +166,7 @@ class SkinportAdapter:
                         else "history_30d" if self._history_block_median(last_30_days)
                         else "history_90d" if self._history_block_median(last_90_days)
                         else "suggested_price" if suggested
-                        else "median_price" if median
+                        else "median_price" if median_price
                         else None
                     ),
                 },
@@ -163,9 +184,27 @@ class SkinportAdapter:
             suggested = to_float(row.get("suggested_price"))
             avg_sale_price = to_float(row.get("avg_sale_price"))
             sales_90d = int(to_float(row.get("sales_last_90d")) or 0)
-            sell_ref = avg_sale_price or suggested
-            if not sell_ref or sell_ref <= 0:
-                continue
+
+            last_7_days = row.get("last_7_days") if isinstance(row.get("last_7_days"), dict) else None
+            last_30_days = row.get("last_30_days") if isinstance(row.get("last_30_days"), dict) else None
+            last_90_days = row.get("last_90_days") if isinstance(row.get("last_90_days"), dict) else None
+            sales_7d = self._history_block_volume(last_7_days)
+
+            sell_params = SellParamsInput(
+                median_7d=self._history_block_median(last_7_days),
+                median_30d=self._history_block_median(last_30_days),
+                median_90d=self._history_block_median(last_90_days),
+                suggested_price=suggested,
+                median_price=avg_sale_price,
+                min_7d=self._history_block_min(last_7_days),
+                min_30d=self._history_block_min(last_30_days),
+                min_90d=self._history_block_min(last_90_days),
+                max_7d=self._history_block_max(last_7_days),
+                max_30d=self._history_block_max(last_30_days),
+                sales_7d=sales_7d,
+                qty=max(1, sales_90d),
+            )
+            sell_ref = calculate_sell_reference_price(sell_params)
 
             allow_as_sell = sales_90d >= settings.skinport_out_of_stock_min_90d_sales
             items.append(MarketItem(
@@ -177,8 +216,8 @@ class SkinportAdapter:
                 buy_fee_pct=self.buy_fee,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=0.0,
-                liquidity_score=clamp(math.log1p(sales_90d), 0.3, 5.0),
-                volatility_score=0.3,
+                liquidity_score=calculate_liquidity_score(sell_params),
+                volatility_score=calculate_volatility_score(sell_params),
                 sell_reference_price=sell_ref,
                 allow_as_buy=False,
                 allow_as_sell=allow_as_sell,

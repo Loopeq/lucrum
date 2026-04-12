@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import math
 from typing import List
 
 from app.domain.models import MarketItem
-from app.infrastructure.network.http import clamp, request, to_float
+from app.infrastructure.network.http import request, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class SteamAdapter:
@@ -40,6 +40,17 @@ class SteamAdapter:
                 if not price or price <= 0:
                     continue
 
+                sell_ref = price * self.cash_ratio if price else None
+
+                sell_params = SellParamsInput(
+                    median_7d=median,
+                    suggested_price=sell_ref,
+                    max_7d=lowest,
+                    min_7d=lowest,
+                    sales_7d=volume,
+                    qty=max(1, volume),
+                )
+
                 items.append(MarketItem(
                     market=self.name,
                     name=name,
@@ -49,9 +60,9 @@ class SteamAdapter:
                     buy_fee_pct=0.0,
                     sell_fee_pct=self.sell_fee,
                     withdraw_fee_pct=(1.0 - self.cash_ratio),
-                    liquidity_score=clamp(math.log1p(volume), 0.3, 5.0),
-                    volatility_score=0.3,
-                    sell_reference_price=price,
+                    liquidity_score=calculate_liquidity_score(sell_params),
+                    volatility_score=calculate_volatility_score(sell_params),
+                    sell_reference_price=sell_ref,
                     allow_as_buy=False,
                     allow_as_sell=True,
                     extra={"lowest": lowest, "median": median, "volume": volume},

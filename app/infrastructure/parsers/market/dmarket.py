@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import math
 import os
-import time
-from typing import Any, Dict, List
+from typing import Dict, List
 from urllib.parse import quote
 
 from app.domain.models import MarketItem
-from app.infrastructure.network.http import clamp, request, to_float
+from app.infrastructure.network.http import clamp, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class DMarketAdapter:
@@ -24,6 +23,8 @@ class DMarketAdapter:
         return bool(self.api_key and self.secret)
 
     def _sign_headers(self, method: str, path_with_query: str, body: str = "") -> Dict[str, str]:
+        import time
+
         ts = str(int(time.time()))
         try:
             from nacl.signing import SigningKey
@@ -42,6 +43,8 @@ class DMarketAdapter:
     def fetch(self, limit: int = 100) -> List[MarketItem]:
         if not self.enabled():
             return []
+
+        from app.infrastructure.network.http import request
 
         path = "/exchange/v1/market/items"
         params = {
@@ -87,6 +90,12 @@ class DMarketAdapter:
             suggested = to_float(row.get("suggestedPrice") or row.get("recommendedPrice") or row.get("price"))
             item_id = row.get("itemId") or row.get("item_id") or ""
 
+            sell_params = SellParamsInput(
+                suggested_price=suggested,
+                sales_7d=qty,
+                qty=qty,
+            )
+
             items.append(MarketItem(
                 market=self.name,
                 name=title,
@@ -96,8 +105,8 @@ class DMarketAdapter:
                 buy_fee_pct=0.0,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=self.withdraw_fee,
-                liquidity_score=clamp(math.log1p(qty), 0.3, 5.0),
-                volatility_score=0.3,
+                liquidity_score=calculate_liquidity_score(sell_params),
+                volatility_score=calculate_volatility_score(sell_params),
                 sell_reference_price=suggested,
                 extra={"qty": qty},
             ))

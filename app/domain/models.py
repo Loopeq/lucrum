@@ -17,6 +17,7 @@ class MarketItem:
     sell_reference_price: Optional[float] = None
     allow_as_buy: bool = True
     allow_as_sell: bool = True
+    icon_url: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -30,7 +31,9 @@ class Opportunity:
     buy_price: float
     sell_price: float
     roi_pct: float
+    raw_roi_pct: float
     quantity_cap: int
+    icon_url: Optional[str] = None
 
 
 @dataclass
@@ -39,6 +42,7 @@ class Result:
     invested: float
     profit: float
     roi_pct: float
+    items_count: int
     lines: list
 
 
@@ -95,7 +99,9 @@ class SellRouteOption:
     sell_fee_pct: float
     withdraw_fee_pct: float
     liquidity_score: float
+    volatility_score: float
     quantity_cap: int
+    sales_7d: int = 0
 
 
 @dataclass

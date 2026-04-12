@@ -55,10 +55,6 @@ class Settings(BaseSettings):
     csfloat_enabled: bool = True
     sell_min_quantity: int = 3
 
-    # Optimizer defaults
-    default_min_roi: float = 0.5
-    default_min_price: float = 1.0
-
     # API
     api_host: str = "0.0.0.0"
     api_port: int = 8000
@@ -87,6 +83,9 @@ class Settings(BaseSettings):
 
     # API keys
     waxpeer_api_key: str = ""
+
+    # Database
+    database_url: str = "postgresql+asyncpg://lucrum:lucrum@localhost:5432/lucrum"
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"

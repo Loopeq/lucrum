@@ -10,7 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.infrastructure.cache.redis_client import close_redis, init_redis
-from app.infrastructure.network.proxy import setup_proxies
+from app.infrastructure.database.engine import init_db
+from app.infrastructure.network.proxy import proxy_manager, setup_proxies
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,10 @@ def setup_cors(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    setup_proxies()
+    await init_db()
+    logger.info("database initialized")
+
+    await setup_proxies()
 
     try:
         redis = await init_redis()

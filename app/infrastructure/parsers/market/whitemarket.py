@@ -6,6 +6,7 @@ from typing import Dict, List
 from app.core.config import settings
 from app.domain.models import MarketItem
 from app.infrastructure.network.http import clamp, request, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class WhitemarketAdapter:
@@ -120,6 +121,12 @@ class WhitemarketAdapter:
             sell_ref = refs.get(name)
             link = row.get("market_product_link") or "https://white.market/"
 
+            sell_params = SellParamsInput(
+                suggested_price=sell_ref,
+                sales_7d=qty,
+                qty=qty,
+            )
+
             items.append(MarketItem(
                 market=self.name,
                 name=name,
@@ -129,8 +136,8 @@ class WhitemarketAdapter:
                 buy_fee_pct=0.0,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=self.withdraw_fee,
-                liquidity_score=clamp(math.log1p(qty), 0.3, 5.0),
-                volatility_score=0.3,
+                liquidity_score=calculate_liquidity_score(sell_params),
+                volatility_score=calculate_volatility_score(sell_params),
                 sell_reference_price=sell_ref,
                 allow_as_sell=bool(sell_ref and sell_ref > 0),
                 extra={"qty": qty, "steam_price": sell_ref},

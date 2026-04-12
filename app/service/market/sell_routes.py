@@ -44,10 +44,22 @@ def calculate_group_fair_value(group: Sequence[MarketItem]) -> float | None:
     return median(reference_values) if reference_values else None
 
 
+def _extract_sales_7d(item: MarketItem) -> int:
+    for key in ("skinport_sales_last_7d", "scm_volume", "count", "qty"):
+        val = item.extra.get(key)
+        if val is not None:
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                continue
+    return 0
+
+
 def build_sell_route_options(
     group: Sequence[MarketItem],
     *,
     excluded_markets: Iterable[str] | None = None,
+    allowed_markets: set | None = None,
 ) -> List[SellRouteOption]:
     excluded = set(excluded_markets or [])
     fair_value = calculate_group_fair_value(group)
@@ -55,6 +67,8 @@ def build_sell_route_options(
 
     for item in group:
         if item.market in excluded:
+            continue
+        if allowed_markets and item.market not in allowed_markets:
             continue
         if not item.allow_as_sell or not is_sell_liquid(item):
             continue
@@ -77,7 +91,9 @@ def build_sell_route_options(
             sell_fee_pct=item.sell_fee_pct,
             withdraw_fee_pct=item.withdraw_fee_pct,
             liquidity_score=item.liquidity_score,
+            volatility_score=item.volatility_score,
             quantity_cap=sell_quantity_cap(item),
+            sales_7d=_extract_sales_7d(item),
         ))
 
     return sorted(

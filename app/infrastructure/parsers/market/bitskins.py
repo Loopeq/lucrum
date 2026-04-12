@@ -3,7 +3,8 @@ from __future__ import annotations
 from typing import List
 
 from app.domain.models import MarketItem
-from app.infrastructure.network.http import HTTPError, clamp, price_ref_sell, request, to_float
+from app.infrastructure.network.http import HTTPError, request, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class BitskinsAdapter:
@@ -41,6 +42,13 @@ class BitskinsAdapter:
             suggested_cents = to_float(row.get("suggested_price"))
             suggested = suggested_cents / 100.0 if suggested_cents else None
 
+            sell_params = SellParamsInput(
+                suggested_price=suggested,
+                sales_7d=1,
+                qty=1,
+            )
+            sell_ref = calculate_sell_reference_price(sell_params)
+
             items.append(MarketItem(
                 market=self.name,
                 name=name,
@@ -50,9 +58,9 @@ class BitskinsAdapter:
                 buy_fee_pct=0.0,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=self.withdraw_fee,
-                liquidity_score=0.5,
-                volatility_score=0.3,
-                sell_reference_price=price_ref_sell([], suggested),
+                liquidity_score=calculate_liquidity_score(sell_params),
+                volatility_score=calculate_volatility_score(sell_params),
+                sell_reference_price=sell_ref,
                 extra={"asset_id": row.get("asset_id")},
             ))
         return items

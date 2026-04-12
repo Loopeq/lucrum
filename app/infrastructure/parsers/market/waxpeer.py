@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional
+from typing import Dict, List
 from urllib.parse import quote
 
 from app.core.config import settings
 from app.domain.models import MarketItem
 from app.infrastructure.network.http import clamp, request, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class WaxpeerAdapter:
@@ -36,7 +37,6 @@ class WaxpeerAdapter:
         if not isinstance(rows, list):
             rows = list(rows.values()) if isinstance(rows, dict) else []
 
-        # Aggregate per name: min price, count, and collect steam_price for sell_reference
         agg: Dict[str, Dict] = {}
         for row in rows:
             if not isinstance(row, dict):
@@ -67,6 +67,13 @@ class WaxpeerAdapter:
             count = info["count"]
             steam_price = info.get("steam_price")
 
+            sell_params = SellParamsInput(
+                suggested_price=steam_price,
+                sales_7d=count,
+                qty=count,
+            )
+            sell_ref = calculate_sell_reference_price(sell_params)
+
             items.append(MarketItem(
                 market=self.name,
                 name=name,
@@ -76,9 +83,9 @@ class WaxpeerAdapter:
                 buy_fee_pct=0.0,
                 sell_fee_pct=self.sell_fee,
                 withdraw_fee_pct=self.withdraw_fee,
-                liquidity_score=clamp(math.log1p(count), 0.3, 5.0),
-                volatility_score=0.3,
-                sell_reference_price=steam_price,
+                liquidity_score=calculate_liquidity_score(sell_params),
+                volatility_score=calculate_volatility_score(sell_params),
+                sell_reference_price=sell_ref,
                 allow_as_sell=bool(steam_price and steam_price > 0),
                 extra={"count": count, "steam_price": steam_price},
             ))

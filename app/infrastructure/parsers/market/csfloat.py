@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import math
 from typing import List
+from urllib.parse import quote
 
 from app.core.config import settings
 from app.domain.models import MarketItem
 from app.infrastructure.network.http import clamp, request, to_float
+from app.service.market.sell_params import SellParamsInput, calculate_liquidity_score, calculate_sell_reference_price, calculate_volatility_score
 
 
 class CSFloatAdapter:
@@ -54,9 +56,16 @@ class CSFloatAdapter:
                 scm_price = to_float(scm.get("price"))
                 scm_volume = int(to_float(scm.get("volume")) or 0)
 
+                # Steam Community Market price as reference, adjusted by cash ratio
                 sell_ref = None
                 if scm_price:
                     sell_ref = (scm_price / 100.0) * self.cash_ratio
+
+                sell_params = SellParamsInput(
+                    suggested_price=sell_ref,
+                    sales_7d=scm_volume if scm_volume > 0 else 1,
+                    qty=1,
+                )
 
                 items.append(MarketItem(
                     market=self.name,
@@ -67,8 +76,8 @@ class CSFloatAdapter:
                     buy_fee_pct=0.0,
                     sell_fee_pct=self.sell_fee,
                     withdraw_fee_pct=self.withdraw_fee,
-                    liquidity_score=clamp(math.log1p(scm_volume), 0.3, 5.0),
-                    volatility_score=0.3,
+                    liquidity_score=calculate_liquidity_score(sell_params),
+                    volatility_score=calculate_volatility_score(sell_params),
                     sell_reference_price=sell_ref,
                     allow_as_sell=bool(sell_ref and sell_ref > 0),
                     extra={"scm_volume": scm_volume},

@@ -137,7 +137,7 @@ def request(
     effective_retries = 0 if cache_key and stale_cache is not None else retries
 
     for attempt in range(effective_retries + 1):
-        proxy_url = proxy_manager.get()
+        proxy_url = proxy_manager.get_sync()
         proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
 
         try:
@@ -147,7 +147,7 @@ def request(
             )
             if resp.status_code >= 400:
                 if proxy_url and resp.status_code in (403, 429, 407):
-                    proxy_manager.mark_bad(proxy_url)
+                    proxy_manager.mark_bad_sync(proxy_url)
                 if resp.status_code == 429:
                     if stale_cache is not None:
                         return stale_cache[1]
@@ -166,7 +166,7 @@ def request(
             return data
         except requests.ConnectionError as e:
             if proxy_url:
-                proxy_manager.mark_bad(proxy_url)
+                proxy_manager.mark_bad_sync(proxy_url)
             last_err = e
             if attempt < effective_retries:
                 time.sleep(0.5 * (attempt + 1))
