@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from typing import Dict, List
 
 from app.core.config import settings
@@ -43,29 +44,49 @@ class WhitemarketAdapter:
         refs: Dict[str, float] = {}
         cursor = None
 
-        for _ in range(self.MAX_PAGES):
-            data = request("POST", "https://api.white.market/graphql/api", json={
-                "query": query,
-                "variables": {
-                    "search": {
-                        "appId": "CSGO",
-                        "distinctValues": True,
-                        "isWeaponAndGear": settings.whitemarket_is_weapon_and_gear,
-                        "sort": {
-                            "field": settings.whitemarket_sort_field,
-                            "type": settings.whitemarket_sort_type,
+        for page in range(self.MAX_PAGES):
+            try:
+                data = request("POST", "https://api.white.market/graphql/api", json={
+                    "query": query,
+                    "variables": {
+                        "search": {
+                            "appId": "CSGO",
+                            "distinctValues": True,
+                            "isWeaponAndGear": settings.whitemarket_is_weapon_and_gear,
+                            "sort": {
+                                "field": settings.whitemarket_sort_field,
+                                "type": settings.whitemarket_sort_type,
+                            },
                         },
+                        "forwardPagination": {"after": cursor, "first": self.PAGE_SIZE},
                     },
-                    "forwardPagination": {"after": cursor, "first": self.PAGE_SIZE},
-                },
-                "operationName": "MarketList",
-            })
-
-            ml = data.get("data", {}).get("market_list", {}) if isinstance(data, dict) else {}
-            edges = ml.get("edges", []) if isinstance(ml, dict) else []
-            if not edges:
+                    "operationName": "MarketList",
+                })
+            except Exception as exc:
+                print(f"[Whitemarket] GraphQL request error on page {page}: {exc}", file=sys.stderr)
                 break
 
+            if not isinstance(data, dict):
+                print(f"[Whitemarket] Invalid response type: {type(data).__name__}", file=sys.stderr)
+                break
+
+            # Check for GraphQL errors
+            if "errors" in data:
+                errors = data.get("errors", [])
+                print(f"[Whitemarket] GraphQL errors: {errors}", file=sys.stderr)
+                break
+
+            ml = data.get("data", {}).get("market_list", {}) if isinstance(data, dict) else {}
+            if not isinstance(ml, dict):
+                print(f"[Whitemarket] market_list is not dict: {type(ml).__name__}", file=sys.stderr)
+                break
+
+            edges = ml.get("edges", []) if isinstance(ml, dict) else []
+            if not edges:
+                print(f"[Whitemarket] No edges on page {page}, ending pagination", file=sys.stderr)
+                break
+
+            refs_on_page = 0
             for edge in edges:
                 node = edge.get("node", {}) if isinstance(edge, dict) else {}
                 item_data = node.get("item", {}) if isinstance(node, dict) else {}
@@ -89,21 +110,43 @@ class WhitemarketAdapter:
                     continue
 
                 refs[name] = steam_price
+                refs_on_page += 1
+
+            print(f"[Whitemarket] Page {page + 1}: {refs_on_page} reference prices", file=sys.stderr)
 
             page_info = ml.get("pageInfo", {}) if isinstance(ml, dict) else {}
             cursor = page_info.get("endCursor") if isinstance(page_info, dict) else None
             if not cursor or not page_info.get("hasNextPage"):
+                print(f"[Whitemarket] No more pages (cursor={bool(cursor)}, hasNextPage={page_info.get('hasNextPage')})", file=sys.stderr)
                 break
 
+        print(f"[Whitemarket] Total reference prices fetched: {len(refs)}", file=sys.stderr)
         return refs
 
     def fetch(self) -> List[MarketItem]:
-        rows = request("GET", self.EXPORT_URL, timeout=120, retries=1)
-        if not isinstance(rows, list):
-            rows = rows.get("data", []) if isinstance(rows, dict) else []
+        print(f"[Whitemarket] Starting fetch from {self.EXPORT_URL}", file=sys.stderr)
+        
+        try:
+            rows = request("GET", self.EXPORT_URL, timeout=120, retries=1)
+        except Exception as exc:
+            print(f"[Whitemarket] Error fetching export: {exc}", file=sys.stderr)
+            return []
 
+        if not isinstance(rows, list):
+            rows_data = rows.get("data", []) if isinstance(rows, dict) else []
+            if not isinstance(rows_data, list):
+                print(f"[Whitemarket] Invalid export format: {type(rows).__name__}, data type: {type(rows_data).__name__}", file=sys.stderr)
+                return []
+            rows = rows_data
+
+        print(f"[Whitemarket] Export contains {len(rows)} items", file=sys.stderr)
+
+        print(f"[Whitemarket] Fetching reference prices from GraphQL", file=sys.stderr)
         refs = self._fetch_reference_prices()
+        
         items: List[MarketItem] = []
+        items_with_ref = 0
+        items_without_ref = 0
 
         for row in rows:
             if not isinstance(row, dict):
@@ -120,6 +163,11 @@ class WhitemarketAdapter:
             qty = int(to_float(row.get("market_product_count")) or 1)
             sell_ref = refs.get(name)
             link = row.get("market_product_link") or "https://white.market/"
+
+            if not sell_ref:
+                items_without_ref += 1
+            else:
+                items_with_ref += 1
 
             sell_params = SellParamsInput(
                 suggested_price=sell_ref,
@@ -143,4 +191,5 @@ class WhitemarketAdapter:
                 extra={"qty": qty, "steam_price": sell_ref},
             ))
 
+        print(f"[Whitemarket] Total items: {len(items)}, with refs: {items_with_ref}, without refs: {items_without_ref}", file=sys.stderr)
         return items
